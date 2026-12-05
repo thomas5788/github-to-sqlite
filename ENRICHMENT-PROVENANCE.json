@@ -1,0 +1,7 @@
+{
+  "source": "windbit/agentek-lab",
+  "commit": "47431aacdb71547c3619961d8fee4d01f5d40a68",
+  "path": "api/mirror_fill.py",
+  "sha256": "403cec03db491fe7295719a13a2a72efe8f251f55742f4c61365f5f3e0de89f5",
+  "purpose": "User-authorized consolidation of existing Python mirror enrichment; no live writer switched"
+}
