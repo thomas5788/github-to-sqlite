@@ -57,3 +57,23 @@ def test_failed_parent_query_does_not_clear_existing_links(monkeypatch):
         mirror_fill.fill_issue_parents(connection, "fixture")
     assert connection.execute("select count(*) from hl_issue_parents").fetchone()[0] == 1
     connection.close()
+
+
+@pytest.mark.parametrize("configuration", [
+    [],
+    {"repositories": []},
+    {"repositories": ["test/repo"], "owners": "test"},
+    {"repositories": ["test/repo"], "commitRepositories": ["--help"]},
+    {"repositories": ["test/repo"], "enrichment": "false"},
+    {"repositories": ["test/repo"], "unrecognizedCoverage": ["test/other"]},
+])
+def test_invalid_coverage_cannot_start_writer_or_publish_receipt(tmp_path, monkeypatch, configuration):
+    config = tmp_path / "sync.json"
+    config.write_text(json.dumps(configuration))
+    monkeypatch.setenv("GITHUB_TOKEN", "fixture")
+    def unexpected_process(*args, **kwargs):
+        raise AssertionError("Invalid coverage must not start an importer")
+    monkeypatch.setattr(pipeline.subprocess, "run", unexpected_process)
+    with pytest.raises(ValueError):
+        pipeline.sync(tmp_path / "mirror.db", {"config": config, "state_path": tmp_path / "last.json"})
+    assert not (tmp_path / "last.json").exists()

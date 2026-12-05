@@ -4,20 +4,23 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 REPOSITORY_SECTIONS = ("issues", "pull-requests", "branches", "issue-comments", "reviews")
 STAGE_TIMEOUT_SECONDS = 1800
+TIMEOUT_EXIT_CODE = 124
+REVIEW_PAGES = "2"
+OWNER_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
+COVERAGE_LISTS = {"owners": OWNER_PATTERN, "projectOwners": OWNER_PATTERN,
+                  "repositories": REPOSITORY_PATTERN, "commitRepositories": REPOSITORY_PATTERN}
 
 
 def sync(database, options):
     configuration = json.loads(Path(options["config"]).read_text())
-    repositories = configuration.get("repositories", [])
-    if not repositories or any(not isinstance(repo, str) or len(repo.split("/")) != 2
-                               or any(not part or part.startswith("-") for part in repo.split("/"))
-                               for repo in repositories):
-        raise ValueError("Sync configuration requires owner/repository entries")
+    validate_coverage(configuration)
     if not os.environ.get("GITHUB_TOKEN"):
         raise ValueError("GITHUB_TOKEN is required for synchronization")
     database = Path(database).resolve()
@@ -27,24 +30,24 @@ def sync(database, options):
         return run_stages(database, options["state_path"], configuration)
 
 
+def validate_coverage(configuration):
+    if not isinstance(configuration, dict) or set(configuration) - (COVERAGE_LISTS.keys() | {"enrichment"}):
+        raise ValueError("Invalid mirror coverage configuration")
+    for section, pattern in COVERAGE_LISTS.items():
+        entries = configuration.get(section, [])
+        if not isinstance(entries, list) or any(not isinstance(entry, str) or not pattern.fullmatch(entry)
+                                                for entry in entries):
+            raise ValueError("Invalid mirror coverage entries")
+    if not configuration.get("repositories") or not isinstance(configuration.get("enrichment", False), bool):
+        raise ValueError("Mirror coverage requires repositories and a boolean enrichment setting")
+
+
 def run_stages(database, state_path, configuration):
-    previous = {}
-    try:
-        previous = json.loads(Path(state_path).read_text())
-    except FileNotFoundError:
-        pass
     receipt = {"started": utc_now(), "finished": None, "failed": [], "stages": [],
-               "coverage": configuration, "lastSuccessfulCompleteSync": previous.get("lastSuccessfulCompleteSync")}
+               "coverage": configuration, "lastSuccessfulCompleteSync": last_complete_sync(state_path)}
     store_receipt(state_path, receipt)
     for arguments in stages(database, configuration):
-        command = [sys.executable, "-m", "github_to_sqlite", *arguments]
-        stage = {"arguments": arguments, "started": utc_now()}
-        try:
-            completed = subprocess.run(command, timeout=STAGE_TIMEOUT_SECONDS, check=False)
-            stage["exitCode"] = completed.returncode
-        except subprocess.TimeoutExpired:
-            stage["exitCode"] = 124
-        stage["finished"] = utc_now()
+        stage = run_import_stage(arguments)
         receipt["stages"].append(stage)
         if stage["exitCode"]:
             receipt["failed"].append(arguments)
@@ -56,6 +59,25 @@ def run_stages(database, state_path, configuration):
     return not receipt["failed"]
 
 
+def last_complete_sync(state_path):
+    try:
+        return json.loads(Path(state_path).read_text()).get("lastSuccessfulCompleteSync")
+    except FileNotFoundError:
+        return None
+
+
+def run_import_stage(arguments):
+    stage = {"arguments": arguments, "started": utc_now()}
+    try:
+        completed = subprocess.run([sys.executable, "-m", "github_to_sqlite", *arguments],
+                                   timeout=STAGE_TIMEOUT_SECONDS, check=False)
+        stage["exitCode"] = completed.returncode
+    except subprocess.TimeoutExpired:
+        stage["exitCode"] = TIMEOUT_EXIT_CODE
+    stage["finished"] = utc_now()
+    return stage
+
+
 def stages(database, configuration):
     for owner in configuration.get("owners", []):
         yield ["repos", str(database), owner]
@@ -65,7 +87,7 @@ def stages(database, configuration):
         for section in REPOSITORY_SECTIONS:
             arguments = [section, str(database), repository]
             if section == "reviews":
-                arguments += ["--pages", "2"]
+                arguments += ["--pages", REVIEW_PAGES]
             yield arguments
     for repository in configuration.get("commitRepositories", []):
         yield ["commits", str(database), repository]
