@@ -16,6 +16,21 @@ def cli():
     "Save data from GitHub to a SQLite database"
 
 
+@cli.command(name="serve")
+@click.argument("db_path", type=click.Path(dir_okay=False, path_type=pathlib.Path))
+@click.option("--state-path", required=True, type=click.Path(dir_okay=False, path_type=pathlib.Path))
+@click.option("--token-file", required=True, type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path))
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=9131, type=click.IntRange(1, 65535), show_default=True)
+def serve_mirror(db_path, **options):
+    "Serve authenticated, bounded read-only queries against an existing mirror."
+    from github_to_sqlite.server import serve
+    try:
+        serve(db_path, options)
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+
+
 @cli.command()
 @click.option(
     "-a",
