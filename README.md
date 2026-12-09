@@ -42,6 +42,40 @@ https://github-to-sqlite.dogsheep.net/ hosts a [Datasette](https://datasette.io/
 
     $ pip install github-to-sqlite
 
+## Read-only mirror API
+
+The fork includes an authenticated API owned by this package. It reads the existing mirror without running an importer or exposing SQL/write access.
+
+```sh
+github-to-sqlite serve github.db --state-path sync-state.json --token-file /run/secrets/mirror-api-token
+```
+
+The token file must contain at least 32 bytes. The listener defaults to `127.0.0.1:9131`; use `--host` and `--port` for container deployment. Keep it on a private network or behind TLS. Send `Authorization: Bearer <token>` to `GET /issues/<owner>/<repository>/<number>`.
+
+A successful query returns `availability: available` and bounded `items`, including an empty list when the issue is absent. Missing/locked storage returns HTTP 503 and `availability: unavailable`; it is not an empty mirror. Body text is limited to 16,000 characters. Other routes and query parameters are unsupported.
+
+Freshness is independent of availability. It uses an explicit `lastSuccessfulCompleteSync` in the sync state file, not the SQLite modification time or a generic `finished` field. Without that marker freshness is `unknown`. A failed current sync or a complete-sync age above two hours is `stale`.
+
+## Configured synchronization
+
+The one-shot `sync` command runs the existing importer commands against explicitly configured coverage. It serializes other `sync` runs for the same database using a host file lock, writes a durable per-stage receipt, and advances `lastSuccessfulCompleteSync` only after every requested stage succeeds. Schedule it with the installation's existing scheduler; do not run it alongside an independent writer or webhook writer that does not share its lock.
+
+```json
+{
+  "owners": ["example-org"],
+  "repositories": ["example-org/project"],
+  "commitRepositories": ["example-org/project"],
+  "projectOwners": ["example-org"],
+  "enrichment": false
+}
+```
+
+```sh
+github-to-sqlite sync github.db --config coverage.json --state-path sync-state.json
+```
+
+Set `GITHUB_TOKEN` in the process environment. The command performs one pass and returns a nonzero exit after partial failure. `enrichment: true` enables the imported Lab-compatible `hl_*` enrichment; its provenance is recorded in `ENRICHMENT-PROVENANCE.json`. Enrichment requires the Lab table schema and fails on missing coverage or GraphQL errors instead of claiming a complete snapshot.
+
 ## Authentication
 
 Create a GitHub personal access token: https://github.com/settings/tokens

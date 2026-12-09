@@ -16,6 +16,44 @@ def cli():
     "Save data from GitHub to a SQLite database"
 
 
+@cli.command(name="sync")
+@click.argument("db_path", type=click.Path(dir_okay=False, path_type=pathlib.Path))
+@click.option("--config", required=True, type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path))
+@click.option("--state-path", required=True, type=click.Path(dir_okay=False, path_type=pathlib.Path))
+def sync_mirror(db_path, **options):
+    "Run one configured mirror sync with a durable completion receipt."
+    from github_to_sqlite.sync import sync
+    try:
+        succeeded = sync(db_path, options)
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    if not succeeded:
+        raise click.ClickException("Mirror synchronization is partial; inspect its receipt")
+
+
+@cli.command(name="enrich")
+@click.argument("db_path", type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path))
+def enrich_mirror(db_path):
+    "Enrich an existing Lab-compatible mirror; failed queries fail the stage."
+    from github_to_sqlite.mirror_fill import main
+    main(db_path)
+
+
+@cli.command(name="serve")
+@click.argument("db_path", type=click.Path(dir_okay=False, path_type=pathlib.Path))
+@click.option("--state-path", required=True, type=click.Path(dir_okay=False, path_type=pathlib.Path))
+@click.option("--token-file", required=True, type=click.Path(exists=True, dir_okay=False, path_type=pathlib.Path))
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=9131, type=click.IntRange(1, 65535), show_default=True)
+def serve_mirror(db_path, **options):
+    "Serve authenticated, bounded read-only queries against an existing mirror."
+    from github_to_sqlite.server import serve
+    try:
+        serve(db_path, options)
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+
+
 @cli.command()
 @click.option(
     "-a",
