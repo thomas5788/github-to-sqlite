@@ -53,14 +53,25 @@ query($owner: String!, $name: String!, $cursor: String) {
 """ % ISSUE_PAGE
 
 
+class RepositoryNotFound(Exception):
+    """GitHub no longer has a mirrored repository, so its rows cannot be enriched."""
+
+
 def query(token, body, variables=None):
+    """Raises RepositoryNotFound for a deleted repository and ValueError for any other error;
+    a deleted issue or PR inside a batch comes back as a null node."""
     request = urllib.request.Request(
         GRAPHQL, data=json.dumps({"query": body, "variables": variables or {}}).encode(),
         headers={"Authorization": f"bearer {token}", "Content-Type": "application/json",
                  "User-Agent": "agentek-lab"})
     with urllib.request.urlopen(request, timeout=60) as response:
         result = json.loads(response.read().decode())
-    if result.get("errors") or not isinstance(result.get("data"), dict):
+    errors = result.get("errors") or []
+    missing = [error for error in errors
+               if error.get("type") == "NOT_FOUND" and (error.get("path") or [None])[0] == "repository"]
+    if any(error.get("path") == ["repository"] for error in missing):
+        raise RepositoryNotFound()
+    if len(missing) < len(errors) or not isinstance(result.get("data"), dict):
         raise ValueError("GitHub enrichment query did not return complete data")
     return result
 
@@ -88,6 +99,9 @@ def fill_pr_lines(con, token):
                               "{ number additions deletions changedFiles }" for number in chunk)
             try:
                 data = query(token, f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+            except RepositoryNotFound:
+                print(f"mirror-fill: {full_name} no longer exists on GitHub, skipped")
+                break
             except (urllib.error.URLError, ValueError, OSError) as e:
                 print(f"mirror-fill: {full_name} pr lines failed: {e}")
                 raise
@@ -126,6 +140,9 @@ def fill_pr_branches(con, token):
                               "{ number headRefName baseRefName }" for number in chunk)
             try:
                 data = query(token, f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+            except RepositoryNotFound:
+                print(f"mirror-fill: {full_name} no longer exists on GitHub, skipped")
+                break
             except (urllib.error.URLError, ValueError, OSError) as e:
                 print(f"mirror-fill: {full_name} pr branches failed: {e}")
                 raise
@@ -162,6 +179,9 @@ def fill_pr_merged_by(con, token):
                               "{ number mergedBy { login } }" for number in chunk)
             try:
                 data = query(token, f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+            except RepositoryNotFound:
+                print(f"mirror-fill: {full_name} no longer exists on GitHub, skipped")
+                break
             except (urllib.error.URLError, ValueError, OSError) as e:
                 print(f"mirror-fill: {full_name} pr merged_by failed: {e}")
                 raise
@@ -189,6 +209,9 @@ def fill_issue_parents(con, token):
         while True:
             try:
                 data = query(token, PARENTS_QUERY, {"owner": owner, "name": name, "cursor": cursor})
+            except RepositoryNotFound:
+                print(f"mirror-fill: {full_name} no longer exists on GitHub, skipped")
+                break
             except (urllib.error.URLError, ValueError, OSError) as e:
                 print(f"mirror-fill: {full_name} parents failed: {e}")
                 raise
@@ -249,6 +272,9 @@ def fill_board_history(con, token):
                 for number in chunk)
             try:
                 data = query(token, f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+            except RepositoryNotFound:
+                print(f"mirror-fill: {full_name} no longer exists on GitHub, skipped")
+                break
             except (urllib.error.URLError, ValueError, OSError) as e:
                 print(f"mirror-fill: {full_name} board history failed: {e}")
                 raise
@@ -375,6 +401,9 @@ def fill_milestone_moves(con, token):
                 "... on MilestonedEvent { createdAt milestoneTitle } } } }" for number in chunk)
             try:
                 data = query(token, f'query {{ repository(owner: "{owner}", name: "{name}") {{ {fields} }} }}')
+            except RepositoryNotFound:
+                print(f"mirror-fill: {full_name} no longer exists on GitHub, skipped")
+                break
             except (urllib.error.URLError, ValueError, OSError) as e:
                 print(f"mirror-fill: {full_name} milestone moves failed: {e}")
                 raise
